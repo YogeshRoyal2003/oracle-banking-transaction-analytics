@@ -1,0 +1,377 @@
+--Banking Business Analysis
+--Calculate overall banking KPIs
+--Business question: What does the overall transaction activity look like?
+SELECT
+    COUNT(*) AS TOTAL_TRANSACTIONS,
+
+    COUNT(DISTINCT CUSTOMER_KEY) AS TOTAL_CUSTOMERS,
+
+    ROUND(SUM(TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT,
+
+    ROUND(MIN(TRANSACTION_AMOUNT), 2)
+        AS MIN_TRANSACTION_AMOUNT,
+
+    ROUND(MAX(TRANSACTION_AMOUNT), 2)
+        AS MAX_TRANSACTION_AMOUNT,
+
+    SUM(CASE WHEN IS_FRAUD = 1 THEN 1 ELSE 0 END)
+        AS FRAUD_LABELLED_TRANSACTIONS
+
+FROM FACT_BANKING_TRANSACTIONS;
+
+--Analyse successful transactions separately
+--This distinction is important. A failed transaction should not automatically be counted as completed business activity.
+SELECT
+    S.TRANSACTION_STATUS,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_TRANSACTION_STATUS S
+    ON S.STATUS_KEY = F.STATUS_KEY
+
+GROUP BY S.TRANSACTION_STATUS
+
+ORDER BY TRANSACTION_COUNT DESC;
+
+--calculate the success rate:
+SELECT
+    COUNT(*) AS TOTAL_TRANSACTIONS,
+
+    SUM(
+        CASE WHEN S.TRANSACTION_STATUS = 'Success'
+             THEN 1 ELSE 0 END
+    ) AS SUCCESSFUL_TRANSACTIONS,
+
+    ROUND(
+        SUM(
+            CASE WHEN S.TRANSACTION_STATUS = 'Success'
+                 THEN 1 ELSE 0 END
+        ) * 100 / COUNT(*),
+        2
+    ) AS SUCCESS_RATE_PERCENTAGE
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_TRANSACTION_STATUS S
+    ON S.STATUS_KEY = F.STATUS_KEY;
+    
+    
+--Analyse monthly transaction trends
+--Business question: Which months have the highest transaction activity?
+SELECT
+    D.YEAR_NUMBER,
+    D.MONTH_NUMBER,
+    D.MONTH_NAME,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS MONTHLY_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_DATE D
+    ON D.DATE_KEY = F.DATE_KEY
+
+GROUP BY
+    D.YEAR_NUMBER,
+    D.MONTH_NUMBER,
+    D.MONTH_NAME
+
+ORDER BY
+    D.YEAR_NUMBER,
+    D.MONTH_NUMBER;
+    
+--identify the top five months by transaction value:
+SELECT *
+FROM
+(
+    SELECT
+        D.YEAR_NUMBER,
+        D.MONTH_NUMBER,
+        D.MONTH_NAME,
+
+        ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+            AS MONTHLY_REVENUE,
+
+        RANK() OVER
+        (
+            ORDER BY SUM(F.TRANSACTION_AMOUNT) DESC
+        ) AS MONTH_RANK
+
+    FROM FACT_BANKING_TRANSACTIONS F
+
+    JOIN DIM_DATE D
+        ON D.DATE_KEY = F.DATE_KEY
+
+    GROUP BY
+        D.YEAR_NUMBER,
+        D.MONTH_NUMBER,
+        D.MONTH_NAME
+)
+WHERE MONTH_RANK <= 5
+ORDER BY MONTH_RANK;
+
+
+--Analyse transaction performance by channel
+--Business question: Which banking channel is used most frequently?
+SELECT
+    C.CHANNEL,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT,
+
+    ROUND(
+        COUNT(*) * 100 /
+        (SELECT COUNT(*) FROM FACT_BANKING_TRANSACTIONS),
+        2
+    ) AS TRANSACTION_SHARE_PERCENTAGE
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_CHANNEL C
+    ON C.CHANNEL_KEY = F.CHANNEL_KEY
+
+GROUP BY C.CHANNEL
+
+ORDER BY TRANSACTION_COUNT DESC;
+
+
+--Analyse transaction activity by state
+--Business question: Which Indian states contribute the highest transaction value?
+SELECT
+    G.STATE,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    COUNT(DISTINCT F.CUSTOMER_KEY)
+        AS UNIQUE_CUSTOMERS,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_GEOGRAPHY G
+    ON G.GEOGRAPHY_KEY = F.GEOGRAPHY_KEY
+
+GROUP BY G.STATE
+
+ORDER BY TOTAL_TRANSACTION_AMOUNT DESC;
+
+
+--Analyse account types
+--Business question: Which account types contribute the most transaction activity?
+SELECT
+    A.ACCOUNT_TYPE,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    COUNT(DISTINCT F.CUSTOMER_KEY)
+        AS UNIQUE_CUSTOMERS,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_ACCOUNT_TYPE A
+    ON A.ACCOUNT_TYPE_KEY = F.ACCOUNT_TYPE_KEY
+
+GROUP BY A.ACCOUNT_TYPE
+
+ORDER BY TOTAL_TRANSACTION_AMOUNT DESC;
+
+
+--Compare debit and credit transactions
+--Business question: How much transaction activity is debit versus credit?
+SELECT
+    T.TRANSACTION_DIRECTION,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_TRANSACTION_TYPE T
+    ON T.TRANSACTION_TYPE_KEY = F.TRANSACTION_TYPE_KEY
+
+GROUP BY T.TRANSACTION_DIRECTION
+
+ORDER BY TOTAL_AMOUNT DESC;
+
+--calculate the debit-to-credit transaction volume ratio:
+SELECT
+    ROUND(
+        SUM(CASE WHEN T.TRANSACTION_DIRECTION = 'Debit'
+                 THEN 1 ELSE 0 END) /
+        NULLIF(
+            SUM(CASE WHEN T.TRANSACTION_DIRECTION = 'Credit'
+                     THEN 1 ELSE 0 END),
+            0
+        ),
+        2
+    ) AS DEBIT_TO_CREDIT_VOLUME_RATIO
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_TRANSACTION_TYPE T
+    ON T.TRANSACTION_TYPE_KEY = F.TRANSACTION_TYPE_KEY;
+    
+
+--Analyse transaction types
+--Business question: Which transaction types contribute the highest activity?
+SELECT
+    T.TRANSACTION_TYPE,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+        AS AVERAGE_TRANSACTION_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_TRANSACTION_TYPE T
+    ON T.TRANSACTION_TYPE_KEY = F.TRANSACTION_TYPE_KEY
+
+GROUP BY T.TRANSACTION_TYPE
+
+ORDER BY TRANSACTION_COUNT DESC;
+
+
+--Identify the top 10 customers
+--Business question: Which customers have the highest transaction value?
+SELECT *
+FROM
+(
+    SELECT
+        C.CUSTOMER_ID,
+
+        COUNT(*) AS TRANSACTION_COUNT,
+
+        ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+            AS TOTAL_TRANSACTION_AMOUNT,
+
+        ROUND(AVG(F.TRANSACTION_AMOUNT), 2)
+            AS AVERAGE_TRANSACTION_AMOUNT,
+
+        DENSE_RANK() OVER
+        (
+            ORDER BY SUM(F.TRANSACTION_AMOUNT) DESC
+        ) AS CUSTOMER_RANK
+
+    FROM FACT_BANKING_TRANSACTIONS F
+
+    JOIN DIM_CUSTOMER C
+        ON C.CUSTOMER_KEY = F.CUSTOMER_KEY
+
+    GROUP BY C.CUSTOMER_ID
+)
+WHERE CUSTOMER_RANK <= 10
+ORDER BY CUSTOMER_RANK;
+
+
+--Analyse loan distribution
+--Business question: How many transactions are associated with each loan category?
+SELECT
+    L.HAS_LOAN,
+    L.LOAN_TYPE,
+    L.LOAN_TYPE_STATUS,
+
+    COUNT(*) AS TRANSACTION_COUNT,
+
+    COUNT(DISTINCT F.CUSTOMER_KEY)
+        AS UNIQUE_CUSTOMERS,
+
+    ROUND(SUM(F.TRANSACTION_AMOUNT), 2)
+        AS TOTAL_TRANSACTION_AMOUNT,
+
+    ROUND(AVG(F.EMI_AMOUNT), 2)
+        AS AVERAGE_EMI_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_LOAN L
+    ON L.LOAN_KEY = F.LOAN_KEY
+
+GROUP BY
+    L.HAS_LOAN,
+    L.LOAN_TYPE,
+    L.LOAN_TYPE_STATUS
+
+ORDER BY
+    L.HAS_LOAN,
+    TRANSACTION_COUNT DESC;
+    
+    
+--Analyse fraud-labelled transactions by channel
+--Instead of only counting fraud-labelled transactions, calculate the percentage of transactions carrying that label within each channel.
+SELECT
+    C.CHANNEL,
+
+    COUNT(*) AS TOTAL_TRANSACTIONS,
+
+    SUM(
+        CASE WHEN F.IS_FRAUD = 1
+             THEN 1 ELSE 0 END
+    ) AS FRAUD_LABELLED_TRANSACTIONS,
+
+    ROUND(
+        SUM(
+            CASE WHEN F.IS_FRAUD = 1
+                 THEN 1 ELSE 0 END
+        ) * 100 / COUNT(*),
+        2
+    ) AS FRAUD_LABEL_PERCENTAGE,
+
+    ROUND(
+        SUM(
+            CASE WHEN F.IS_FRAUD = 1
+                 THEN F.TRANSACTION_AMOUNT
+                 ELSE 0 END
+        ),
+        2
+    ) AS FRAUD_LABELLED_TRANSACTION_AMOUNT
+
+FROM FACT_BANKING_TRANSACTIONS F
+
+JOIN DIM_CHANNEL C
+    ON C.CHANNEL_KEY = F.CHANNEL_KEY
+
+GROUP BY C.CHANNEL
+
+ORDER BY FRAUD_LABEL_PERCENTAGE DESC;

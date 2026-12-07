@@ -1,0 +1,217 @@
+--PERFORMANCE TUNING
+--Inspect existing indexes
+-- 1. LIST ALL INDEXES IN YOUR SCHEMA
+
+SELECT
+    INDEX_NAME,
+    TABLE_NAME,
+    UNIQUENESS,
+    STATUS
+FROM USER_INDEXES
+WHERE TABLE_NAME IN
+(
+    'FACT_BANKING_TRANSACTIONS',
+    'DIM_CUSTOMER',
+    'DIM_DATE',
+    'DIM_TIME',
+    'DIM_CHANNEL',
+    'DIM_GEOGRAPHY'
+)
+ORDER BY TABLE_NAME, INDEX_NAME;
+
+--inspect the columns covered by those indexes:
+-- 2. INDEX COLUMN DETAILS
+
+SELECT
+    INDEX_NAME,
+    TABLE_NAME,
+    COLUMN_NAME,
+    COLUMN_POSITION
+FROM USER_IND_COLUMNS
+WHERE TABLE_NAME IN
+(
+    'FACT_BANKING_TRANSACTIONS',
+    'DIM_CUSTOMER',
+    'DIM_DATE',
+    'DIM_TIME',
+    'DIM_CHANNEL',
+    'DIM_GEOGRAPHY'
+)
+ORDER BY TABLE_NAME, INDEX_NAME, COLUMN_POSITION;
+
+--Gather optimizer statistics
+--Oracle's optimizer uses table and index statistics to estimate the cost of different execution plans.
+BEGIN
+    DBMS_STATS.GATHER_TABLE_STATS(
+        OWNNAME => USER,
+        TABNAME => 'FACT_BANKING_TRANSACTIONS',
+        CASCADE => TRUE
+    );
+END;
+/
+--Then gather statistics for the date and channel dimensions:
+BEGIN
+    DBMS_STATS.GATHER_TABLE_STATS(
+        OWNNAME => USER,
+        TABNAME => 'DIM_DATE',
+        CASCADE => TRUE
+    );
+
+    DBMS_STATS.GATHER_TABLE_STATS(
+        OWNNAME => USER,
+        TABNAME => 'DIM_CHANNEL',
+        CASCADE => TRUE
+    );
+END;
+/
+
+
+--Generate a baseline execution plan
+--We'll analyse transactions for one date. This is a selective filter and gives us a good opportunity to examine whether an index can help.
+-- 3. BASELINE QUERY
+
+SELECT
+    ch.CHANNEL,
+    COUNT(f.TRANSACTION_ID) AS TRANSACTION_COUNT,
+    ROUND(SUM(f.TRANSACTION_AMOUNT), 2) AS TOTAL_AMOUNT
+FROM FACT_BANKING_TRANSACTIONS f
+JOIN DIM_CHANNEL ch
+    ON f.CHANNEL_KEY = ch.CHANNEL_KEY
+WHERE f.DATE_KEY = 20230101
+GROUP BY ch.CHANNEL
+ORDER BY TRANSACTION_COUNT DESC;
+
+--generate its execution plan:
+-- 4. EXECUTION PLAN BEFORE INDEXING
+
+EXPLAIN PLAN
+SET STATEMENT_ID = 'BANKING_BEFORE_IDX'
+FOR
+SELECT
+    ch.CHANNEL,
+    COUNT(f.TRANSACTION_ID) AS TRANSACTION_COUNT,
+    ROUND(SUM(f.TRANSACTION_AMOUNT), 2) AS TOTAL_AMOUNT
+FROM FACT_BANKING_TRANSACTIONS f
+JOIN DIM_CHANNEL ch
+    ON f.CHANNEL_KEY = ch.CHANNEL_KEY
+WHERE f.DATE_KEY = 20230101
+GROUP BY ch.CHANNEL
+ORDER BY TRANSACTION_COUNT DESC;
+
+SELECT *
+FROM TABLE
+(
+    DBMS_XPLAN.DISPLAY(
+        'PLAN_TABLE',
+        'BANKING_BEFORE_IDX',
+        'TYPICAL'
+    )
+);
+
+
+--Create an index on the transaction date key
+--First, check whether an index already exists on DATE_KEY:
+SELECT
+    INDEX_NAME,
+    COLUMN_NAME
+FROM USER_IND_COLUMNS
+WHERE TABLE_NAME = 'FACT_BANKING_TRANSACTIONS'
+  AND COLUMN_NAME = 'DATE_KEY';
+  
+-- 5. CREATE DATE KEY INDEX
+--This index can help queries that filter transactions by date.
+CREATE INDEX FACT_IX_BTX_DATE_KEY
+ON FACT_BANKING_TRANSACTIONS (DATE_KEY);
+
+--Gather statistics again:
+BEGIN
+    DBMS_STATS.GATHER_TABLE_STATS(
+        OWNNAME => USER,
+        TABNAME => 'FACT_BANKING_TRANSACTIONS',
+        CASCADE => TRUE
+    );
+END;
+/
+
+--Generate the execution plan again
+-- 6. EXECUTION PLAN AFTER INDEXING
+
+EXPLAIN PLAN
+SET STATEMENT_ID = 'BANKING_AFTER_IDX'
+FOR
+SELECT
+    ch.CHANNEL,
+    COUNT(f.TRANSACTION_ID) AS TRANSACTION_COUNT,
+    ROUND(SUM(f.TRANSACTION_AMOUNT), 2) AS TOTAL_AMOUNT
+FROM FACT_BANKING_TRANSACTIONS f
+JOIN DIM_CHANNEL ch
+    ON f.CHANNEL_KEY = ch.CHANNEL_KEY
+WHERE f.DATE_KEY = 20230101
+GROUP BY ch.CHANNEL
+ORDER BY TRANSACTION_COUNT DESC;
+
+SELECT *
+FROM TABLE
+(
+    DBMS_XPLAN.DISPLAY(
+        'PLAN_TABLE',
+        'BANKING_AFTER_IDX',
+        'TYPICAL'
+    )
+);
+
+
+--Understand index selectivity
+-- 7. DATE KEY SELECTIVITY
+SELECT
+    COUNT(*) AS TOTAL_RECORDS,
+    COUNT
+    (
+        CASE
+            WHEN DATE_KEY = 20230101 THEN 1
+        END
+    ) AS RECORDS_FOR_SELECTED_DATE,
+    ROUND
+    (
+        100 * COUNT
+        (
+            CASE
+                WHEN DATE_KEY = 20230101 THEN 1
+            END
+        ) / COUNT(*),
+        4
+    ) AS SELECTED_DATE_PERCENTAGE
+FROM FACT_BANKING_TRANSACTIONS;
+
+--Inspect the index you created
+-- 8. VERIFY THE NEW INDEX
+SELECT
+    i.INDEX_NAME,
+    i.TABLE_NAME,
+    i.STATUS,
+    i.UNIQUENESS,
+    c.COLUMN_NAME,
+    c.COLUMN_POSITION
+FROM USER_INDEXES i
+JOIN USER_IND_COLUMNS c
+    ON i.INDEX_NAME = c.INDEX_NAME
+WHERE i.TABLE_NAME = 'FACT_BANKING_TRANSACTIONS'
+  AND i.INDEX_NAME = 'FACT_IX_BTX_DATE_KEY';
+  
+
+--  Measure actual query execution time (optional but recommended)
+--An execution plan shows Oracle's estimated strategy. To compare actual execution times, run the same query before and after the index.
+SET TIMING ON;
+
+SELECT
+    ch.CHANNEL,
+    COUNT(f.TRANSACTION_ID) AS TRANSACTION_COUNT,
+    ROUND(SUM(f.TRANSACTION_AMOUNT), 2) AS TOTAL_AMOUNT
+FROM FACT_BANKING_TRANSACTIONS f
+JOIN DIM_CHANNEL ch
+    ON f.CHANNEL_KEY = ch.CHANNEL_KEY
+WHERE f.DATE_KEY = 20230101
+GROUP BY ch.CHANNEL
+ORDER BY TRANSACTION_COUNT DESC;
+
+SET TIMING OFF;

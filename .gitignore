@@ -1,0 +1,45 @@
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor and IDE files
+.vscode/
+.idea/
+*.iml
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+
+# Environment and secret files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.wallet
+*.jks
+*.p12
+
+# Database exports and backups
+*.dmp
+*.dbf
+*.bak
+*.backup
+*.trc
+
+# Python and temporary files
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Large generated exports
+*.xlsx
+*.xls
+*.zip
+
+# Keep project screenshots
+# Keep SQL scripts and Markdown documentation
